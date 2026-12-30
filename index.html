@@ -1,0 +1,92 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Exam hall</title>
+<style>
+:root{--bg:#eef2f7;--paper:#fff;--ink:#14213d;--blue:#2447c5;--line:#c3cde0;--red:#b3261e;color-scheme:light dark}
+@media(prefers-color-scheme:dark){:root{--bg:#10151f;--paper:#19202e;--ink:#e8edf7;--blue:#8aa6ff;--line:#36425a;--red:#ff8a80}}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:760px;margin:auto;padding:16px}section{background:var(--paper);border-top:4px solid var(--blue);padding:20px;margin-bottom:16px;overflow-x:auto}
+h1,h2{font-family:Georgia,serif;margin:0 0 12px}
+input,textarea,button,select{font:inherit;color:inherit;background:var(--paper);border:1px solid var(--line);border-radius:4px;padding:9px}
+input:not([type=radio],[type=checkbox]),textarea{width:100%;box-sizing:border-box;margin:2px 0 10px}
+button{cursor:pointer;border-color:var(--blue);color:var(--blue);margin:2px}
+label.opt{display:flex;gap:10px;padding:8px 0;border-bottom:1px solid var(--line)}
+.opt input{width:20px;height:20px;accent-color:var(--blue)}
+#clock{position:sticky;top:0;background:var(--ink);color:var(--bg);padding:10px;text-align:center;font-size:22px;font-variant-numeric:tabular-nums}
+table{width:100%;border-collapse:collapse}td,th{border-bottom:1px solid var(--line);padding:6px;text-align:left}.err{color:var(--red)}
+</style>
+<main id="app"></main>
+<script>
+const app=document.getElementById('app'),$=s=>app.querySelector(s);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+let session=sessionStorage.s,data,timer,editing=null;
+async function api(n,b={}){const r=await fetch('/api/'+n,{method:'POST',body:JSON.stringify(b)}),j=await r.json();if(!r.ok){if(r.status===401&&n==='admin'){delete sessionStorage.s;session=null;login()}throw Error(j.error)}return j}
+const guard=f=>async(...a)=>{try{await f(...a)}catch(e){alert(e.message)}};
+const field=(k,l,v,t='text')=>`<label>${l}<input id="${k}" type="${t}" value="${esc(v??'')}" step="any"></label>`;
+const box=(k,l,v)=>`<p><label><input id="${k}" type="checkbox" ${v?'checked':''}> ${l}</label></p>`;
+
+async function home(){
+  if(localStorage.token){try{return show(await api('attempt',{token:localStorage.token}))}catch(e){if(e.message!=='Attempt not found.')return alert(e.message);delete localStorage.token}}
+  const user=localStorage.user;let p;
+  if(user){try{p=await api('profile',{user})}catch(e){if(!e.message.includes('log in'))return alert(e.message);delete localStorage.user}}
+  if(!p){
+    app.innerHTML=`<section><h1>Student login</h1>${field('roll','Roll number')}${field('password','Password (6 or more characters)','','password')}<button id="in">Log in</button><h2>New student?</h2>${field('name','Full name (fill this and the two boxes above)')}<button id="reg">Create account</button></section><a href="#admin">Admin login</a>`;
+    const go=n=>guard(async()=>{localStorage.user=(await api(n,{roll:$('#roll').value,password:$('#password').value,name:$('#name').value})).user;await home()});
+    $('#in').onclick=go('signin');$('#reg').onclick=go('register');return;
+  }
+  const list=await api('info'),done=p.history.filter(h=>h.done),avg=done.length?Math.round(done.reduce((t,h)=>t+h.score/h.total*100,0)/done.length):0;
+  app.innerHTML=`<section><h1>${esc(p.name)}</h1><p>Roll ${esc(p.roll)}. Exams completed: ${done.length}. Average: ${avg}%</p><button id="out">Log out</button></section>
+<section><h2>Open exams</h2>${list.map(e=>`<p><b>${esc(e.title)}</b><br>${e.count} questions, ${e.minutes} minutes${e.negative?`, ${e.negative} off per wrong answer`:''} <button data-s="${e.id}">Start</button></p>`).join('')||'<p>No exam is open right now.</p>'}</section>
+<section><h2>My exam history</h2><table><tr><th>Date<th>Exam<th>Score<th>Rank<th></tr>${p.history.map(h=>`<tr><td>${new Date(h.started).toLocaleDateString()}<td>${esc(h.title)}<td>${h.done?`${h.score}/${h.total}`:'in progress'}<td>${h.rank}<td><button data-v="${h.token}">Open</button>`).join('')}</table></section>
+<section><h2>Change password</h2>${field('old','Current password','','password')}${field('new','New password','','password')}<button id="chg">Change password</button></section>`;
+  $('#out').onclick=()=>{delete localStorage.user;home()};
+  $('#chg').onclick=guard(async()=>{await api('password',{user,old:$('#old').value,password:$('#new').value});alert('Password changed')});
+  app.querySelectorAll('[data-v]').forEach(b=>b.onclick=guard(async()=>{localStorage.token=b.dataset.v;await home()}));
+  app.querySelectorAll('[data-s]').forEach(b=>b.onclick=guard(async()=>{const e=list.find(x=>x.id===b.dataset.s),code=e.needCode?prompt('Exam code'):'';if(code===null)return;const a=await api('start',{user,exam:e.id,code:code.trim()});localStorage.token=a.token;show(a)}));
+}
+function show(a){
+  clearInterval(timer);
+  if(a.done){
+    app.innerHTML=`<section><h1>${a.passed?'Passed':'Not passed'}</h1><h2>${a.score} / ${a.total}</h2><p>${esc(a.name)}: ${a.right} right, ${a.wrong} wrong</p><button id="out">Finish</button></section>`+(a.review||[]).map((q,i)=>`<section><b>${i+1}. ${esc(q.text)}</b><p>Your answer: ${esc([].concat(q.chosen??[]).map(j=>q.options[j]).join(', ')||'none')}<br>Correct answer: ${esc([].concat(q.answer).map(j=>q.options[j]).join(', '))}</p></section>`).join('');
+    $('#out').onclick=()=>{delete localStorage.token;home()};return;
+  }
+  const end=Date.now()+a.left,ans=a.answers;let sending=false;
+  app.innerHTML=`<div id="clock"></div><h1>${esc(a.title)}</h1>`+a.paper.map((q,i)=>`<section><b>${i+1}. ${esc(q.text)}</b>${q.multi?'<p>Choose all that apply</p>':''}${q.options.map((o,j)=>`<label class="opt"><input type="${q.multi?'checkbox':'radio'}" name="q${i}" value="${j}" ${[].concat(ans[i]??[]).includes(j)?'checked':''}>${esc(o)}</label>`).join('')}<label><input type="checkbox" class="mark"> Mark to check later</label></section>`).join('')+'<button id="send">Submit exam</button>';
+  const push=async submit=>{const r=await api('attempt',{token:a.token,answers:ans,submit});if(r.done)show(r)};
+  app.onchange=e=>{if(e.target.className==='mark')e.target.closest('section').style.borderTopColor=e.target.checked?'var(--red)':'';if(e.target.name?.startsWith('q')){const n=e.target.name,v=[...app.querySelectorAll(`[name=${n}]:checked`)].map(x=>+x.value);if(v.length)ans[n.slice(1)]=v;else delete ans[n.slice(1)];push().catch(()=>{})}};
+  $('#send').onclick=guard(async()=>{if(confirm(`You answered ${Object.keys(ans).length} of ${a.paper.length}. Submit?`))await push(true)});
+  const tick=async()=>{const s=Math.max(0,Math.ceil((end-Date.now())/1000));if(!$('#clock'))return clearInterval(timer);$('#clock').textContent=`Time left ${Math.floor(s/60)}:${String(s%60).padStart(2,'0')}. Answered ${Object.keys(ans).length}/${a.paper.length}`;if(!s&&!sending){sending=true;try{await push(true)}catch{sending=false}}};
+  timer=setInterval(tick,1000);tick();
+}
+function login(){
+  app.innerHTML=`<section><h1>Admin login</h1>${field('pw','Password','','password')}<button id="in">Log in</button></section><a href="#">Back to exam</a>`;
+  $('#in').onclick=guard(async()=>{session=sessionStorage.s=(await api('login',{password:$('#pw').value})).session;await admin()});
+}
+const call=async b=>{data=await api('admin',{session,exam:data?.exam,...b});draw()};
+const admin=()=>session?call({}):login();
+function draw(){
+  const s=data.settings,q=data.questions.find(x=>x.id===editing);
+  app.innerHTML=`<p><button id="out">Log out</button> <button id="ref">Refresh</button></p>
+<section><h2>Exams</h2><select id="pick">${data.exams.map(e=>`<option value="${e.id}" ${e.id===data.exam?'selected':''}>${esc(e.title)}</option>`).join('')}</select> <button id="new">New exam</button><button id="rm">${data.archived?'Restore':'Archive'} this exam</button> <button id="bak">Download full backup</button></section>
+<section><h2>Exam settings</h2>${field('title','Exam title',s.title)}${field('count',`Number of questions in the exam (bank has ${data.questions.length})`,s.count,'number')}${field('minutes','Time limit (minutes)',s.minutes,'number')}${field('marks','Marks per question',s.marks,'number')}${field('negative','Marks removed per wrong answer',s.negative,'number')}${field('pass','Pass mark (%)',s.pass,'number')}${field('code','Exam code (optional)',s.code)}${box('open','Exam is open to students',s.open)}${box('shuffleQ','Shuffle questions',s.shuffleQ)}${box('shuffleO','Shuffle options',s.shuffleO)}${box('review','Show correct answers after submitting',s.review)}<button id="set">Save settings</button></section>
+<section><h2>${q?'Edit':'Add'} question</h2><label>Question<textarea id="qt">${esc(q?.text||'')}</textarea></label><p>Fill at least 2 options and tick every correct one.</p>${[0,1,2,3,4,5].map(i=>`<div style="display:flex;gap:8px"><input type="checkbox" name="c" value="${i}" aria-label="Option ${i+1} is correct" ${[].concat(q?.answer??[]).includes(i)?'checked':''}><input id="o${i}" placeholder="Option ${i+1}" value="${esc(q?.options[i]||'')}"></div>`).join('')}<button id="add">Save question</button></section>
+<section><h2>Add many at once</h2><p>Question on the first line, then one option per line. Put * before each correct option. Leave a blank line between questions.</p><textarea id="bulk" rows="6" placeholder="What is 2 + 2?&#10;3&#10;*4&#10;5"></textarea><button id="imp">Import questions</button></section>
+<section><h2>Question bank</h2>${data.questions.map((x,i)=>`<p>${i+1}. ${esc(x.text)} <button data-e="${x.id}">Edit</button><button data-d="${x.id}">Delete</button></p>`).join('')||'<p>No questions yet. Add one above.</p>'}</section>
+<section><h2>Students</h2><table><tr><th>Roll<th>Name<th>Exams<th></tr>${data.students.map(u=>`<tr><td>${esc(u.roll)}<td>${esc(u.name)}<td>${u.taken}<td><button data-p="${esc(u.roll)}">Reset password</button>`).join('')}</table></section>
+<section><h2>Results</h2><button id="csv">Download CSV</button><table><tr><th>Roll</th><th>Name</th><th>Score</th><th></th></tr>${data.results.map(r=>`<tr><td>${esc(r.roll)}<td>${esc(r.name)}<td>${r.done?`${r.score}/${r.total} ${r.passed?'pass':'fail'}`:'in progress'}<td><button data-r="${r.token}">Allow retake</button>`).join('')}</table></section>`;
+  $('#out').onclick=()=>{delete sessionStorage.s;session=null;login()};
+  $('#pick').onchange=guard(async e=>{editing=null;await call({exam:e.target.value})});
+  $('#new').onclick=guard(async()=>{const title=prompt('Name of the new exam');if(title){editing=null;await call({do:'new',title})}});
+  $('#rm').onclick=guard(async()=>{await call({do:'archive'})});
+  $('#ref').onclick=guard(()=>call({}));
+  $('#set').onclick=guard(async()=>{const n={};for(const k in s){const el=$('#'+k);n[k]=el.type==='checkbox'?el.checked:el.value}await call({do:'settings',settings:n});alert('Settings saved')});
+  $('#add').onclick=guard(async()=>{const answer=[];const options=[];for(let i=0;i<6;i++){const v=$('#o'+i).value.trim();if(!v)continue;if($(`[name=c][value="${i}"]`).checked)answer.push(options.length);options.push(v)}await call({do:'add',questions:[{id:editing,text:$('#qt').value.trim(),options,answer}]});editing=null;draw()});
+  $('#imp').onclick=guard(async()=>{const questions=$('#bulk').value.trim().split(/\n\s*\n/).map(b=>{const[text,...o]=b.split('\n').map(x=>x.trim());return{text,answer:o.flatMap((x,i)=>x[0]==='*'?[i]:[]),options:o.map(x=>x.replace(/^\*\s*/,''))}});await call({do:'add',questions});alert(questions.length+' imported')});
+  app.querySelectorAll('[data-e]').forEach(b=>b.onclick=()=>{editing=b.dataset.e;draw();$('#qt').focus()});
+  app.querySelectorAll('[data-d]').forEach(b=>b.onclick=guard(async()=>{if(confirm('Delete this question?'))await call({do:'delete',id:b.dataset.d})}));
+  app.querySelectorAll('[data-r]').forEach(b=>b.onclick=guard(async()=>{if(confirm('Allow a retake? The old result stays in the records.'))await call({do:'retake',token:b.dataset.r})}));
+  app.querySelectorAll('[data-p]').forEach(b=>b.onclick=guard(async()=>{const password=prompt('New password for this student');if(password){await call({do:'password',roll:b.dataset.p,password});alert('Password reset')}}));
+  $('#bak').onclick=guard(async()=>{const x=await api('admin',{session,do:'backup'}),a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(x)]));a.download='exam-backup.json';a.click()});
+  $('#csv').onclick=()=>{const cell=v=>'"'+String(v??'').replace(/^[=+\-@]/,"'$&").replace(/"/g,'""')+'"';const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([[['Roll','Name','Score','Total','Passed'],...data.results.map(r=>[r.roll,r.name,r.score,r.total,r.passed])].map(r=>r.map(cell).join(',')).join('\n')]));a.download='results.csv';a.click()};
+}
+const route=()=>{clearInterval(timer);app.onchange=null;guard(location.hash==='#admin'?admin:home)()};
+onhashchange=route;route();
+</script>
